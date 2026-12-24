@@ -1,0 +1,197 @@
+"""Tests for your own byte-level BPE tokenizer (tinystories-gpt, week 4).
+
+These only check behaviour, so they say nothing about how you implement it.
+They assume the interface from the minbpe exercise:
+
+    get_stats(ids)            -> dict {(a, b): count} of consecutive pairs
+    merge(ids, pair, idx)     -> new list with every (a, b) replaced by idx
+    BasicTokenizer()          with .train(text, vocab_size), .encode(text) -> list[int],
+                              .decode(ids) -> str
+
+Point the tests at your code with environment variables (defaults shown):
+
+    BPE_MODULE=bpe  BPE_CLASS=BasicTokenizer  pytest tests/ -v
+
+Run one group at a time while you build:  pytest tests/ -v -k stats
+Tests for things you haven't written yet are skipped, not failed.
+"""
+import glob
+import importlib
+import os
+
+import pytest
+
+MODULE = os.environ.get("BPE_MODULE", "bpe")
+CLASS = os.environ.get("BPE_CLASS", "BasicTokenizer")
+
+
+@pytest.fixture(scope="module")
+def mod():
+    try:
+        return importlib.import_module(MODULE)
+    except ImportError as e:
+        pytest.skip(f"can't import {MODULE!r} ({e}); set BPE_MODULE")
+
+
+def need(mod, name):
+    if not hasattr(mod, name):
+        pytest.skip(f"{MODULE}.{name} not written yet")
+    return getattr(mod, name)
+
+
+def make_tok(mod):
+    return need(mod, CLASS)()
+
+
+def ids_of(s):
+    return list(s.encode("utf-8"))
+
+
+# ---------------------------------------------------------------- get_stats
+class TestStats:
+    def test_counts_consecutive_pairs(self, mod):
+        get_stats = need(mod, "get_stats")
+        assert dict(get_stats([1, 2, 3, 1, 2])) == {(1, 2): 2, (2, 3): 1, (3, 1): 1}
+
+    def test_overlapping_pairs_all_counted(self, mod):
+        get_stats = need(mod, "get_stats")
+        assert dict(get_stats([7, 7, 7, 7])) == {(7, 7): 3}
+
+    @pytest.mark.parametrize("ids", [[], [42]])
+    def test_too_short_has_no_pairs(self, mod, ids):
+        get_stats = need(mod, "get_stats")
+        assert dict(get_stats(ids)) == {}
+
+    def test_does_not_change_input(self, mod):
+        get_stats = need(mod, "get_stats")
+        ids = [1, 2, 1, 2]
+        get_stats(ids)
+        assert ids == [1, 2, 1, 2]
+
+
+# -------------------------------------------------------------------- merge
+class TestMerge:
+    def test_replaces_every_occurrence(self, mod):
+        merge = need(mod, "merge")
+        assert merge([1, 2, 3, 1, 2], (1, 2), 256) == [256, 3, 256]
+
+    def test_overlap_merges_left_to_right(self, mod):
+        merge = need(mod, "merge")
+        assert merge([5, 5, 5], (5, 5), 300) == [300, 5]
+        assert merge([5, 5, 5, 5], (5, 5), 300) == [300, 300]
+
+    def test_pair_order_matters(self, mod):
+        merge = need(mod, "merge")
+        assert merge([2, 1, 2, 1], (1, 2), 256) == [2, 256, 1]
+
+    def test_no_match_unchanged(self, mod):
+        merge = need(mod, "merge")
+        assert merge([1, 2, 3], (9, 9), 256) == [1, 2, 3]
+
+    def test_pair_at_the_end(self, mod):
+        merge = need(mod, "merge")
+        assert merge([3, 1, 2], (1, 2), 256) == [3, 256]
+
+    @pytest.mark.parametrize("ids", [[], [1]])
+    def test_short_inputs(self, mod, ids):
+        merge = need(mod, "merge")
+        assert merge(ids, (1, 2), 256) == ids
+
+    def test_does_not_change_input(self, mod):
+        merge = need(mod, "merge")
+        ids = [1, 2, 1, 2]
+        merge(ids, (1, 2), 256)
+        assert ids == [1, 2, 1, 2]
+
+
+# ---------------------------------------------------------------- tokenizer
+TRAIN_TEXT = (
+    "Once upon a time, there was a little girl named Lily. "
+    "She loved to play outside in the sunshine. "
+    "One day, she saw a big, red ball in the park. "
+) * 20
+
+ROUNDTRIP = [
+    "",
+    "a",
+    "Once upon a time",
+    "Lily and Tom went to the park.\nThey played all day!",
+    "numbers 1234567890 and symbols ~!@#$%^&*()",
+    "unicode: café, naïve, Hyderabad हैदराबाद, 東京",
+    "emoji 🙂🚀 and spaces   and\ttabs",
+]
+
+
+@pytest.fixture(scope="module")
+def trained(mod):
+    tok = make_tok(mod)
+    tok.train(TRAIN_TEXT, 256 + 40)
+    return tok
+
+
+class TestTokenizer:
+    @pytest.mark.parametrize("text", ROUNDTRIP)
+    def test_roundtrip_untrained(self, mod, text):
+        tok = make_tok(mod)
+        assert tok.decode(tok.encode(text)) == text
+
+    def test_untrained_encode_is_raw_bytes(self, mod):
+        tok = make_tok(mod)
+        assert tok.encode("hi é") == ids_of("hi é")
+
+    @pytest.mark.parametrize("text", ROUNDTRIP + [TRAIN_TEXT])
+    def test_roundtrip_trained(self, trained, text):
+        assert trained.decode(trained.encode(text)) == text
+
+    def test_training_compresses(self, trained):
+        n_bytes = len(TRAIN_TEXT.encode("utf-8"))
+        assert len(trained.encode(TRAIN_TEXT)) < n_bytes
+
+    def test_ids_in_range(self, trained):
+        ids = trained.encode(TRAIN_TEXT)
+        assert all(isinstance(i, int) and 0 <= i < 256 + 40 for i in ids)
+
+    def test_new_ids_are_used(self, trained):
+        assert any(i >= 256 for i in trained.encode(TRAIN_TEXT))
+
+    def test_text_never_seen_in_training(self, trained):
+        text = "Zebras quickly jumped over 9 lazy foxes. 🦓"
+        assert trained.decode(trained.encode(text)) == text
+
+    def test_wikipedia_example_three_merges(self, mod):
+        # "aaabdaaabac" with 3 merges ends as 5 tokens (Wikipedia's BPE example),
+        # whichever pair you pick on a tie.
+        tok = make_tok(mod)
+        tok.train("aaabdaaabac", 256 + 3)
+        ids = tok.encode("aaabdaaabac")
+        assert len(ids) == 5
+        assert tok.decode(ids) == "aaabdaaabac"
+
+    def test_training_is_deterministic(self, mod):
+        a, b = make_tok(mod), make_tok(mod)
+        a.train(TRAIN_TEXT, 256 + 20)
+        b.train(TRAIN_TEXT, 256 + 20)
+        assert a.encode(TRAIN_TEXT) == b.encode(TRAIN_TEXT)
+
+    def test_vocab_and_merges_sizes(self, trained):
+        # Only if you keep minbpe-style .merges and .vocab dicts.
+        if not (hasattr(trained, "merges") and hasattr(trained, "vocab")):
+            pytest.skip("no .merges / .vocab attributes")
+        assert len(trained.merges) == 40
+        assert len(trained.vocab) == 256 + 40
+        assert all(trained.vocab[i] == bytes([i]) for i in range(256))
+
+
+# -------------------------------------------------- real TinyStories slice
+SLICES = sorted(glob.glob(os.path.join(os.path.dirname(__file__), "..", "data", "tinystories_*.txt")))
+
+
+@pytest.mark.skipif(not SLICES, reason="no slice in data/; run make_slice.py first")
+def test_tinystories_slice_roundtrip(mod):
+    with open(SLICES[0], encoding="utf-8") as f:
+        text = f.read(50_000)  # small, so pure-Python training stays quick
+    tok = make_tok(mod)
+    tok.train(text, 256 + 50)
+    ids = tok.encode(text)
+    assert tok.decode(ids) == text
+    assert len(ids) < len(text.encode("utf-8"))

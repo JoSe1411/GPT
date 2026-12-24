@@ -1,0 +1,27 @@
+[project]
+name = "gpt4-trainer"
+version = "0.1.0"
+requires-python = ">=3.14"
+dependencies = [
+    "numpy>=2.5.5",
+    "regex>=2026.12.19",
+    "torch>=2.16.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+# CPU-only torch. For the GPU: delete this section and the next, then `uv sync`.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+numpy = { index = "pytorch-cpu" }
