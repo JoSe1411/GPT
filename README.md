@@ -2,7 +2,7 @@
 
 A small character-level GPT (GPT-2 shape) trained on a 20 MB slice of TinyStories. Week 4 of my AI roadmap.
 
-Read [DECISIONS.md](DECISIONS.md) first: it explains every design choice and gives a reading order for the code.
+Read [DECISIONS.md](DECISIONS.md) first: it explains every design choice and gives a reading order for the code. Then do the drills in [drills/README.md](drills/README.md): the parts you rewrite yourself.
 
 ## Run
 
